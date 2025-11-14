@@ -5,6 +5,7 @@ import { Slider } from "@/components/ui/slider";
 import { Label } from "@/components/ui/label";
 import { Server, HardDrive, Clock, Globe, Cpu, Loader2 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { AWSGlobe } from "./AWSGlobe";
 
 interface InstanceType {
   name: string;
@@ -353,6 +354,25 @@ export const PricingCalculator = () => {
               </p>
             </div>
           </Card>
+        </div>
+
+        {/* AWS Global Infrastructure Globe */}
+        <div className="space-y-4 animate-fade-in">
+          <div className="text-center space-y-2">
+            <h2 className="text-3xl md:text-4xl font-bold">
+              AWS <span className="text-primary">Global Infrastructure</span>
+            </h2>
+            <p className="text-muted-foreground">
+              Visualizing worldwide AWS regions and data center connections
+            </p>
+          </div>
+          <AWSGlobe />
+          <div className="text-center text-sm text-muted-foreground">
+            <p className="flex items-center justify-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-primary animate-pulse" />
+              Interactive globe showing {regions.length} AWS regions
+            </p>
+          </div>
         </div>
       </div>
     </div>
