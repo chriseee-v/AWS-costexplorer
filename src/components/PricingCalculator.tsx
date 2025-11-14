@@ -3,13 +3,22 @@ import { Card } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { Label } from "@/components/ui/label";
-import { Server, HardDrive, Clock, Globe, Cpu } from "lucide-react";
+import { Server, HardDrive, Clock, Globe, Cpu, Loader2 } from "lucide-react";
+import { useToast } from "@/hooks/use-toast";
 
 interface InstanceType {
   name: string;
   hourlyRate: number;
   cpu: string;
   memory: string;
+}
+
+interface PricingData {
+  [key: string]: {
+    [region: string]: {
+      [os: string]: number;
+    };
+  };
 }
 
 const instanceTypes: InstanceType[] = [
@@ -22,17 +31,17 @@ const instanceTypes: InstanceType[] = [
 ];
 
 const regions = [
-  { name: "US East (N. Virginia)", multiplier: 1.0 },
-  { name: "US West (Oregon)", multiplier: 1.0 },
-  { name: "EU (Ireland)", multiplier: 1.1 },
-  { name: "Asia Pacific (Tokyo)", multiplier: 1.15 },
-  { name: "Asia Pacific (Sydney)", multiplier: 1.2 },
+  { name: "US East (N. Virginia)", code: "us-east-1", location: "US East (N. Virginia)" },
+  { name: "US West (Oregon)", code: "us-west-2", location: "US West (Oregon)" },
+  { name: "EU (Ireland)", code: "eu-west-1", location: "EU (Ireland)" },
+  { name: "Asia Pacific (Tokyo)", code: "ap-northeast-1", location: "Asia Pacific (Tokyo)" },
+  { name: "Asia Pacific (Sydney)", code: "ap-southeast-2", location: "Asia Pacific (Sydney)" },
 ];
 
 const operatingSystems = [
-  { name: "Linux", multiplier: 1.0 },
-  { name: "Windows", multiplier: 1.5 },
-  { name: "RHEL", multiplier: 1.3 },
+  { name: "Linux", awsName: "Linux" },
+  { name: "Windows", awsName: "Windows" },
+  { name: "RHEL", awsName: "RHEL" },
 ];
 
 export const PricingCalculator = () => {
@@ -43,10 +52,78 @@ export const PricingCalculator = () => {
   const [region, setRegion] = useState("US East (N. Virginia)");
   const [os, setOs] = useState("Linux");
   const [totalCost, setTotalCost] = useState(0);
+  const [pricingData, setPricingData] = useState<PricingData>({});
+  const [loading, setLoading] = useState(true);
+  const { toast } = useToast();
+
+  // Fetch real-time AWS pricing data
+  useEffect(() => {
+    const fetchPricing = async () => {
+      try {
+        setLoading(true);
+        const response = await fetch('https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonEC2/current/index.json');
+        const data = await response.json();
+        
+        const parsedPricing: PricingData = {};
+        
+        // Parse AWS pricing data
+        Object.values(data.products).forEach((product: any) => {
+          if (product.attributes?.instanceType && 
+              product.attributes?.operatingSystem &&
+              product.attributes?.tenancy === 'Shared' &&
+              product.attributes?.preInstalledSw === 'NA') {
+            
+            const instanceType = product.attributes.instanceType;
+            const location = product.attributes.location;
+            const os = product.attributes.operatingSystem;
+            
+            if (!parsedPricing[instanceType]) {
+              parsedPricing[instanceType] = {};
+            }
+            if (!parsedPricing[instanceType][location]) {
+              parsedPricing[instanceType][location] = {};
+            }
+            
+            // Find the on-demand pricing
+            const sku = product.sku;
+            const terms = data.terms?.OnDemand?.[sku];
+            if (terms) {
+              const termKey = Object.keys(terms)[0];
+              const priceDimensions = terms[termKey]?.priceDimensions;
+              if (priceDimensions) {
+                const priceKey = Object.keys(priceDimensions)[0];
+                const pricePerHour = parseFloat(priceDimensions[priceKey]?.pricePerUnit?.USD || '0');
+                parsedPricing[instanceType][location][os] = pricePerHour;
+              }
+            }
+          }
+        });
+        
+        setPricingData(parsedPricing);
+        toast({
+          title: "Pricing data loaded",
+          description: "Real-time AWS pricing updated successfully",
+        });
+      } catch (error) {
+        console.error('Error fetching pricing:', error);
+        toast({
+          title: "Using cached pricing",
+          description: "Could not fetch live pricing, using default rates",
+          variant: "destructive",
+        });
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    fetchPricing();
+  }, []);
 
   useEffect(() => {
-    calculateCost();
-  }, [instanceType, instances, storage, hours, region, os]);
+    if (!loading) {
+      calculateCost();
+    }
+  }, [instanceType, instances, storage, hours, region, os, loading, pricingData]);
 
   const calculateCost = () => {
     const selectedInstance = instanceTypes.find((i) => i.name === instanceType);
@@ -55,7 +132,13 @@ export const PricingCalculator = () => {
 
     if (!selectedInstance || !selectedRegion || !selectedOS) return;
 
-    const instanceCost = selectedInstance.hourlyRate * instances[0] * hours[0] * selectedRegion.multiplier * selectedOS.multiplier;
+    // Try to get real-time pricing first
+    let hourlyRate = selectedInstance.hourlyRate; // fallback
+    if (pricingData[instanceType]?.[selectedRegion.location]?.[selectedOS.awsName]) {
+      hourlyRate = pricingData[instanceType][selectedRegion.location][selectedOS.awsName];
+    }
+
+    const instanceCost = hourlyRate * instances[0] * hours[0];
     const storageCost = storage[0] * 0.1 * instances[0];
     const total = instanceCost + storageCost;
 
@@ -72,7 +155,10 @@ export const PricingCalculator = () => {
           <h1 className="text-5xl md:text-6xl font-bold">
             AWS <span className="text-primary">Instance</span> Calculator
           </h1>
-          <p className="text-muted-foreground text-lg">Configure your AWS instance and see real-time pricing</p>
+          <p className="text-muted-foreground text-lg flex items-center justify-center gap-2">
+            Configure your AWS instance and see real-time pricing
+            {loading && <Loader2 className="w-4 h-4 animate-spin text-primary" />}
+          </p>
         </div>
 
         {/* Main Grid */}
