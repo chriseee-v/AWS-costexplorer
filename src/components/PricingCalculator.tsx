@@ -1,43 +1,44 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { Card } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Slider } from "@/components/ui/slider";
 import { Label } from "@/components/ui/label";
-import { Server, HardDrive, Clock, Globe, Cpu, Loader2 } from "lucide-react";
+import { Server, HardDrive, Clock, Globe, Cpu, Loader2, Zap, Check, ChevronsUpDown } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
-import { AWSGlobe } from "./AWSGlobe";
+import { cn } from "@/lib/utils";
 
 interface InstanceType {
   name: string;
-  hourlyRate: number;
   cpu: string;
   memory: string;
+  gpu?: string;
+  gpuMemory?: string;
 }
 
 interface PricingData {
-  [key: string]: {
-    [region: string]: {
-      [os: string]: number;
+  pricing: {
+    [instanceType: string]: {
+      [region: string]: {
+        [os: string]: number;
+      };
+    };
+  };
+  instanceDetails: {
+    [instanceType: string]: {
+      vCPU: string;
+      memory: string;
+      GPU?: string;
+      'GPU Memory'?: string;
     };
   };
 }
 
-const instanceTypes: InstanceType[] = [
-  { name: "t2.micro", hourlyRate: 0.0116, cpu: "1 vCPU", memory: "1 GB" },
-  { name: "t2.small", hourlyRate: 0.023, cpu: "1 vCPU", memory: "2 GB" },
-  { name: "t2.medium", hourlyRate: 0.0464, cpu: "2 vCPU", memory: "4 GB" },
-  { name: "t3.large", hourlyRate: 0.0832, cpu: "2 vCPU", memory: "8 GB" },
-  { name: "m5.xlarge", hourlyRate: 0.192, cpu: "4 vCPU", memory: "16 GB" },
-  { name: "c5.2xlarge", hourlyRate: 0.34, cpu: "8 vCPU", memory: "16 GB" },
-];
-
-const regions = [
-  { name: "US East (N. Virginia)", code: "us-east-1", location: "US East (N. Virginia)" },
-  { name: "US West (Oregon)", code: "us-west-2", location: "US West (Oregon)" },
-  { name: "EU (Ireland)", code: "eu-west-1", location: "EU (Ireland)" },
-  { name: "Asia Pacific (Tokyo)", code: "ap-northeast-1", location: "Asia Pacific (Tokyo)" },
-  { name: "Asia Pacific (Sydney)", code: "ap-southeast-2", location: "Asia Pacific (Sydney)" },
-];
+interface Region {
+  name: string;
+  continent: "Asia" | "Europe" | "America";
+}
 
 const operatingSystems = [
   { name: "Linux", awsName: "Linux" },
@@ -45,71 +46,232 @@ const operatingSystems = [
   { name: "RHEL", awsName: "RHEL" },
 ];
 
+// Helper function to determine continent from region name
+const getContinent = (regionName: string): "Asia" | "Europe" | "America" | null => {
+  const lower = regionName.toLowerCase();
+  if (lower.includes("asia") || lower.includes("ap-")) {
+    return "Asia";
+  }
+  if (lower.includes("eu ") || lower.includes("europe") || lower.startsWith("eu(")) {
+    return "Europe";
+  }
+  if (lower.includes("us ") || lower.includes("america") || lower.includes("south america")) {
+    return "America";
+  }
+  return null;
+};
+
 export const PricingCalculator = () => {
-  const [instanceType, setInstanceType] = useState("t2.micro");
   const [instances, setInstances] = useState([1]);
   const [storage, setStorage] = useState([30]);
   const [hours, setHours] = useState([730]);
-  const [region, setRegion] = useState("US East (N. Virginia)");
-  const [os, setOs] = useState("Linux");
   const [totalCost, setTotalCost] = useState(0);
-  const [pricingData, setPricingData] = useState<PricingData>({});
+  const [pricingData, setPricingData] = useState<PricingData | null>(null);
   const [loading, setLoading] = useState(true);
   const { toast } = useToast();
 
-  // Fetch real-time AWS pricing data
+  // Derived state for instance types and regions
+  const instanceTypes = useMemo(() => {
+    if (!pricingData) return [];
+    
+    const types = Object.keys(pricingData.pricing)
+      .map((name) => {
+        const details = pricingData.instanceDetails?.[name];
+        // Extract GPU info with proper null/undefined checks
+        const rawGpu = details?.GPU;
+        const rawGpuMemory = details?.['GPU Memory'];
+        const gpu = rawGpu && typeof rawGpu === 'string' && rawGpu.trim() !== '' && rawGpu.trim().toUpperCase() !== 'NA' ? rawGpu.trim() : undefined;
+        const gpuMemory = rawGpuMemory && typeof rawGpuMemory === 'string' && rawGpuMemory.trim() !== '' && rawGpuMemory.trim().toUpperCase() !== 'NA' ? rawGpuMemory.trim() : undefined;
+        
+        return {
+          name,
+          cpu: details?.vCPU || "N/A",
+          memory: details?.memory || "N/A",
+          gpu,
+          gpuMemory,
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+    
+    // Debug: Log GPU instances
+    const gpuInstances = types.filter(t => t.gpu);
+    console.log(`[GPU Debug] Total instances: ${types.length}, GPU instances: ${gpuInstances.length}`);
+    if (gpuInstances.length > 0) {
+      const sample = gpuInstances.slice(0, 5).map(t => ({ 
+        name: t.name, 
+        gpu: t.gpu, 
+        gpuMemory: t.gpuMemory,
+        cpu: t.cpu,
+        memory: t.memory,
+        gpuType: typeof t.gpu,
+        gpuTruthy: !!t.gpu
+      }));
+      console.log(`[GPU Debug] Sample GPU instances:`, sample);
+      console.log(`[GPU Debug] First GPU instance full object:`, gpuInstances[0]);
+    } else {
+      // Debug: Check why no GPU instances found
+      const sampleWithGpu = types.find(t => {
+        const details = pricingData.instanceDetails?.[t.name];
+        return details?.GPU;
+      });
+      if (sampleWithGpu) {
+        const details = pricingData.instanceDetails?.[sampleWithGpu.name];
+        console.log(`[GPU Debug] Found instance with GPU in raw data:`, {
+          name: sampleWithGpu.name,
+          rawGPU: details?.GPU,
+          processedGPU: sampleWithGpu.gpu,
+          details
+        });
+      }
+    }
+    
+    return types;
+  }, [pricingData]);
+
+  // Initialize with first available instance type and region
+  const [instanceType, setInstanceType] = useState("");
+  const [region, setRegion] = useState("");
+  const [os, setOs] = useState("Linux");
+  const [instanceTypeOpen, setInstanceTypeOpen] = useState(false);
+  const [instanceTypeSearch, setInstanceTypeSearch] = useState("");
+
+  // Filter instance types based on search
+  const filteredInstanceTypes = useMemo(() => {
+    if (!instanceTypeSearch.trim()) return instanceTypes;
+    const searchLower = instanceTypeSearch.toLowerCase();
+    return instanceTypes.filter(type => 
+      type.name.toLowerCase().includes(searchLower) ||
+      type.cpu.toLowerCase().includes(searchLower) ||
+      type.memory.toLowerCase().includes(searchLower) ||
+      (type.gpu && type.gpu.toLowerCase().includes(searchLower))
+    );
+  }, [instanceTypes, instanceTypeSearch]);
+
+  // Get all available regions (not filtered by instance type)
+  const allRegions = useMemo(() => {
+    if (!pricingData) return [];
+    
+    const regionSet = new Set<string>();
+    Object.values(pricingData.pricing).forEach((instanceRegions) => {
+      Object.keys(instanceRegions).forEach((region) => {
+        if (getContinent(region)) {
+          regionSet.add(region);
+        }
+      });
+    });
+    
+    return Array.from(regionSet)
+      .map((name) => ({
+        name,
+        continent: getContinent(name)!,
+      }))
+      .sort((a, b) => {
+        // Sort by continent first, then by name
+        if (a.continent !== b.continent) {
+          const order = { Asia: 0, Europe: 1, America: 2 };
+          return order[a.continent] - order[b.continent];
+        }
+        return a.name.localeCompare(b.name);
+      });
+  }, [pricingData]);
+
+  // Get regions available for the selected instance type
+  const regions = useMemo(() => {
+    if (!pricingData || !instanceType) return allRegions;
+    
+    const instanceRegions = pricingData.pricing[instanceType];
+    if (!instanceRegions) return [];
+    
+    return allRegions.filter((r) => instanceRegions[r.name] !== undefined);
+  }, [pricingData, instanceType, allRegions]);
+
+  // Get available OS options for selected instance and region
+  const availableOS = useMemo(() => {
+    if (!pricingData || !instanceType || !region) return operatingSystems;
+    
+    const osInPricing = pricingData.pricing[instanceType]?.[region];
+    if (!osInPricing) return operatingSystems;
+    
+    return operatingSystems.filter((osOption) => 
+      osInPricing[osOption.awsName] !== undefined
+    );
+  }, [pricingData, instanceType, region]);
+
+  // Set initial values when data loads
   useEffect(() => {
-    const fetchPricing = async () => {
+    if (!loading && instanceTypes.length > 0 && !instanceType) {
+      setInstanceType(instanceTypes[0].name);
+    }
+    if (!loading && regions.length > 0 && !region) {
+      setRegion(regions[0].name);
+    }
+  }, [loading, instanceTypes, regions, instanceType, region]);
+
+  // Update region selection when instance type changes
+  useEffect(() => {
+    if (!pricingData || !instanceType) return;
+    
+    // If current region is not available for this instance type, switch to first available
+    const instanceRegions = pricingData.pricing[instanceType];
+    if (!instanceRegions || !region || !instanceRegions[region]) {
+      if (regions.length > 0) {
+        setRegion(regions[0].name);
+      }
+    }
+  }, [instanceType, pricingData, region, regions]);
+
+  // Update OS selection when instance type or region changes
+  useEffect(() => {
+    if (!pricingData || !instanceType || !region) return;
+    
+    const osInPricing = pricingData.pricing[instanceType]?.[region];
+    if (!osInPricing) return;
+    
+    // If current OS is not available, switch to first available OS
+    const currentOSAvailable = operatingSystems.find(
+      (osOption) => osOption.name === os && osInPricing[osOption.awsName] !== undefined
+    );
+    
+    if (!currentOSAvailable && availableOS.length > 0) {
+      setOs(availableOS[0].name);
+    }
+  }, [instanceType, region, pricingData, os, availableOS]);
+
+  // Load AWS pricing data from extracted CSV
+  useEffect(() => {
+    const loadPricing = async () => {
       try {
         setLoading(true);
-        const response = await fetch('https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonEC2/current/index.json');
-        const data = await response.json();
+        console.log('Loading pricing data from CSV...');
         
-        const parsedPricing: PricingData = {};
+        // Fetch the pre-parsed pricing JSON with cache busting
+        const response = await fetch(`/pricing.json?t=${Date.now()}`);
+        const data: PricingData = await response.json();
         
-        // Parse AWS pricing data
-        Object.values(data.products).forEach((product: any) => {
-          if (product.attributes?.instanceType && 
-              product.attributes?.operatingSystem &&
-              product.attributes?.tenancy === 'Shared' &&
-              product.attributes?.preInstalledSw === 'NA') {
-            
-            const instanceType = product.attributes.instanceType;
-            const location = product.attributes.location;
-            const os = product.attributes.operatingSystem;
-            
-            if (!parsedPricing[instanceType]) {
-              parsedPricing[instanceType] = {};
-            }
-            if (!parsedPricing[instanceType][location]) {
-              parsedPricing[instanceType][location] = {};
-            }
-            
-            // Find the on-demand pricing
-            const sku = product.sku;
-            const terms = data.terms?.OnDemand?.[sku];
-            if (terms) {
-              const termKey = Object.keys(terms)[0];
-              const priceDimensions = terms[termKey]?.priceDimensions;
-              if (priceDimensions) {
-                const priceKey = Object.keys(priceDimensions)[0];
-                const pricePerHour = parseFloat(priceDimensions[priceKey]?.pricePerUnit?.USD || '0');
-                parsedPricing[instanceType][location][os] = pricePerHour;
-              }
-            }
-          }
-        });
+        setPricingData(data);
+        console.log('Pricing data loaded from CSV:', data);
+        console.log(`Loaded ${Object.keys(data.pricing).length} instance types`);
+        console.log(`Loaded ${new Set(Object.values(data.pricing).flatMap(r => Object.keys(r))).size} regions`);
+        console.log(`Loaded ${Object.keys(data.instanceDetails || {}).length} instance details`);
+        // Debug: Check a sample GPU instance
+        const gpuInstances = Object.keys(data.pricing).filter(inst => 
+          data.instanceDetails?.[inst]?.GPU && data.instanceDetails[inst].GPU.trim() !== '' && data.instanceDetails[inst].GPU.trim().toUpperCase() !== 'NA'
+        );
+        if (gpuInstances.length > 0) {
+          const sampleGpuInst = gpuInstances[0];
+          console.log(`Sample GPU instance ${sampleGpuInst} details:`, data.instanceDetails?.[sampleGpuInst]);
+          console.log(`Total GPU instances found: ${gpuInstances.length}`);
+        }
         
-        setPricingData(parsedPricing);
         toast({
           title: "Pricing data loaded",
-          description: "Real-time AWS pricing updated successfully",
+          description: `Loaded ${Object.keys(data.pricing).length} instance types from CSV`,
         });
       } catch (error) {
-        console.error('Error fetching pricing:', error);
+        console.error('Error loading pricing:', error);
         toast({
-          title: "Using cached pricing",
-          description: "Could not fetch live pricing, using default rates",
+          title: "Error loading pricing",
+          description: "Could not load pricing data",
           variant: "destructive",
         });
       } finally {
@@ -117,26 +279,33 @@ export const PricingCalculator = () => {
       }
     };
 
-    fetchPricing();
-  }, []);
+    loadPricing();
+  }, [toast]);
 
   useEffect(() => {
-    if (!loading) {
+    if (!loading && pricingData && instanceType && region && os) {
       calculateCost();
     }
   }, [instanceType, instances, storage, hours, region, os, loading, pricingData]);
 
   const calculateCost = () => {
-    const selectedInstance = instanceTypes.find((i) => i.name === instanceType);
-    const selectedRegion = regions.find((r) => r.name === region);
+    if (!pricingData || !instanceType || !region || !os) {
+      setTotalCost(0);
+      return;
+    }
+
     const selectedOS = operatingSystems.find((o) => o.name === os);
+    if (!selectedOS) {
+      setTotalCost(0);
+      return;
+    }
 
-    if (!selectedInstance || !selectedRegion || !selectedOS) return;
-
-    // Try to get real-time pricing first
-    let hourlyRate = selectedInstance.hourlyRate; // fallback
-    if (pricingData[instanceType]?.[selectedRegion.location]?.[selectedOS.awsName]) {
-      hourlyRate = pricingData[instanceType][selectedRegion.location][selectedOS.awsName];
+    // Get pricing from CSV data
+    const hourlyRate = pricingData.pricing[instanceType]?.[region]?.[selectedOS.awsName];
+    if (hourlyRate === undefined || hourlyRate === null) {
+      console.warn(`No pricing found for ${instanceType} in ${region} with ${selectedOS.awsName}`);
+      setTotalCost(0);
+      return;
     }
 
     const instanceCost = hourlyRate * instances[0] * hours[0];
@@ -146,7 +315,44 @@ export const PricingCalculator = () => {
     setTotalCost(total);
   };
 
-  const selectedInstanceDetails = instanceTypes.find((i) => i.name === instanceType);
+  const selectedInstanceDetails = useMemo(() => {
+    if (!instanceType || !pricingData) return null;
+    
+    // Try to get from instanceTypes array first
+    const fromArray = instanceTypes.find((i) => i.name === instanceType);
+    if (fromArray) {
+      // Debug logging for GPU instances
+      if (fromArray.gpu) {
+        console.log(`[GPU Debug] Found GPU info for ${instanceType}:`, {
+          gpu: fromArray.gpu,
+          gpuMemory: fromArray.gpuMemory,
+          fullDetails: fromArray
+        });
+      }
+      return fromArray;
+    }
+    
+    // Fallback to direct lookup from pricingData
+    const details = pricingData.instanceDetails?.[instanceType];
+    if (details) {
+      const gpu = details.GPU && details.GPU.trim() !== '' && details.GPU.trim().toUpperCase() !== 'NA' ? details.GPU : undefined;
+      const gpuMemory = details['GPU Memory'] && details['GPU Memory'].trim() !== '' && details['GPU Memory'].trim().toUpperCase() !== 'NA' ? details['GPU Memory'] : undefined;
+      
+      if (gpu) {
+        console.log(`[GPU Debug] Found GPU info (fallback) for ${instanceType}:`, { gpu, gpuMemory, rawDetails: details });
+      }
+      
+      return {
+        name: instanceType,
+        cpu: details.vCPU || "N/A",
+        memory: details.memory || "N/A",
+        gpu,
+        gpuMemory,
+      };
+    }
+    
+    return null;
+  }, [instanceType, instanceTypes, pricingData]);
 
   return (
     <div className="min-h-screen bg-background p-4 md:p-8">
@@ -171,26 +377,73 @@ export const PricingCalculator = () => {
               <div className="flex items-center gap-2">
                 <Server className="w-5 h-5 text-primary" />
                 <Label className="text-lg font-semibold">Instance Type</Label>
+                {loading && <Loader2 className="w-4 h-4 animate-spin text-primary" />}
               </div>
-              <Select value={instanceType} onValueChange={setInstanceType}>
-                <SelectTrigger className="bg-input border-border hover:border-primary transition-all duration-300">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent className="bg-popover border-border z-50">
-                  {instanceTypes.map((type) => (
-                    <SelectItem key={type.name} value={type.name} className="cursor-pointer hover:bg-muted">
-                      <div className="flex items-center justify-between w-full gap-4">
-                        <span className="font-medium">{type.name}</span>
-                        <span className="text-xs text-muted-foreground">
-                          {type.cpu} • {type.memory}
-                        </span>
-                      </div>
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <Popover open={instanceTypeOpen} onOpenChange={setInstanceTypeOpen}>
+                <PopoverTrigger asChild>
+                  <button
+                    role="combobox"
+                    aria-expanded={instanceTypeOpen}
+                    className="w-full flex h-10 items-center justify-between rounded-md border border-input bg-input px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 hover:border-primary transition-all duration-300"
+                    disabled={loading || instanceTypes.length === 0}
+                  >
+                    <span className="truncate">
+                      {instanceType 
+                        ? instanceTypes.find(t => t.name === instanceType)?.name || "Select instance type"
+                        : loading ? "Loading..." : "Select instance type"}
+                    </span>
+                    <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent className="w-[var(--radix-popover-trigger-width)] p-0" align="start">
+                  <Command>
+                    <CommandInput 
+                      placeholder="Search instance types..." 
+                      value={instanceTypeSearch}
+                      onValueChange={setInstanceTypeSearch}
+                    />
+                    <CommandList className="max-h-[300px]">
+                      <CommandEmpty>No instance type found.</CommandEmpty>
+                      <CommandGroup>
+                        {filteredInstanceTypes.map((type) => (
+                          <CommandItem
+                            key={type.name}
+                            value={type.name}
+                            onSelect={() => {
+                              setInstanceType(type.name);
+                              setInstanceTypeOpen(false);
+                              setInstanceTypeSearch("");
+                            }}
+                            className="cursor-pointer"
+                          >
+                            <Check
+                              className={cn(
+                                "mr-2 h-4 w-4",
+                                instanceType === type.name ? "opacity-100" : "opacity-0"
+                              )}
+                            />
+                            <div className="flex items-center justify-between w-full gap-4">
+                              <span className="font-medium">{type.name}</span>
+                              <span className="text-xs text-muted-foreground">
+                                {type.cpu} • {type.memory}
+                                {type.gpu && (
+                                  <span>
+                                    {' • '}
+                                    <span className="font-semibold text-primary">{type.gpu} GPU</span>
+                                    {type.gpuMemory && ` (${type.gpuMemory})`}
+                                  </span>
+                                )}
+                              </span>
+                            </div>
+                          </CommandItem>
+                        ))}
+                      </CommandGroup>
+                    </CommandList>
+                  </Command>
+                </PopoverContent>
+              </Popover>
               {selectedInstanceDetails && (
-                <div className="flex gap-4 text-sm text-muted-foreground animate-fade-in">
+                <div className="flex flex-wrap gap-4 text-sm text-muted-foreground animate-fade-in">
                   <div className="flex items-center gap-1">
                     <Cpu className="w-4 h-4" />
                     {selectedInstanceDetails.cpu}
@@ -199,6 +452,13 @@ export const PricingCalculator = () => {
                     <Server className="w-4 h-4" />
                     {selectedInstanceDetails.memory}
                   </div>
+                  {selectedInstanceDetails.gpu && (
+                    <div className="flex items-center gap-1">
+                      <Zap className="w-4 h-4" />
+                      {selectedInstanceDetails.gpu} GPU
+                      {selectedInstanceDetails.gpuMemory && ` (${selectedInstanceDetails.gpuMemory})`}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -278,18 +538,42 @@ export const PricingCalculator = () => {
                 <Globe className="w-5 h-5 text-primary" />
                 <Label className="text-lg font-semibold">Region</Label>
               </div>
-              <Select value={region} onValueChange={setRegion}>
+              <Select value={region} onValueChange={setRegion} disabled={loading || regions.length === 0}>
                 <SelectTrigger className="bg-input border-border hover:border-primary transition-all duration-300">
-                  <SelectValue />
+                  <SelectValue placeholder={loading ? "Loading..." : regions.length === 0 ? "No regions available" : "Select region"} />
                 </SelectTrigger>
-                <SelectContent className="bg-popover border-border z-50">
-                  {regions.map((r) => (
-                    <SelectItem key={r.name} value={r.name} className="cursor-pointer hover:bg-muted">
-                      {r.name}
-                    </SelectItem>
-                  ))}
+                <SelectContent className="bg-popover border-border z-50 max-h-[300px]">
+                  {regions.length === 0 ? (
+                    <div className="px-2 py-1.5 text-sm text-muted-foreground">
+                      No regions available for this instance type
+                    </div>
+                  ) : (
+                    Object.entries(
+                      regions.reduce((acc, r) => {
+                        if (!acc[r.continent]) acc[r.continent] = [];
+                        acc[r.continent].push(r);
+                        return acc;
+                      }, {} as Record<string, Region[]>)
+                    ).map(([continent, regionList]) => (
+                      <div key={continent}>
+                        <div className="px-2 py-1.5 text-xs font-semibold text-muted-foreground uppercase">
+                          {continent}
+                        </div>
+                        {regionList.map((r) => (
+                          <SelectItem key={r.name} value={r.name} className="cursor-pointer hover:bg-muted pl-6">
+                            {r.name}
+                          </SelectItem>
+                        ))}
+                      </div>
+                    ))
+                  )}
                 </SelectContent>
               </Select>
+              {regions.length === 0 && instanceType && (
+                <p className="text-xs text-muted-foreground">
+                  This instance type is not available in any of the filtered regions
+                </p>
+              )}
             </div>
 
             {/* Operating System */}
@@ -298,18 +582,41 @@ export const PricingCalculator = () => {
                 <Server className="w-5 h-5 text-primary" />
                 <Label className="text-lg font-semibold">Operating System</Label>
               </div>
-              <Select value={os} onValueChange={setOs}>
+              <Select 
+                value={os} 
+                onValueChange={setOs}
+                disabled={availableOS.length === 0}
+              >
                 <SelectTrigger className="bg-input border-border hover:border-primary transition-all duration-300">
-                  <SelectValue />
+                  <SelectValue placeholder={availableOS.length === 0 ? "No OS available" : "Select OS"} />
                 </SelectTrigger>
                 <SelectContent className="bg-popover border-border z-50">
-                  {operatingSystems.map((os) => (
-                    <SelectItem key={os.name} value={os.name} className="cursor-pointer hover:bg-muted">
-                      {os.name}
-                    </SelectItem>
-                  ))}
+                  {availableOS.map((osOption) => {
+                    const price = pricingData?.pricing[instanceType]?.[region]?.[osOption.awsName];
+                    return (
+                      <SelectItem 
+                        key={osOption.name} 
+                        value={osOption.name} 
+                        className="cursor-pointer hover:bg-muted"
+                      >
+                        <div className="flex items-center justify-between w-full gap-4">
+                          <span>{osOption.name}</span>
+                          {price !== undefined && (
+                            <span className="text-xs text-muted-foreground">
+                              ${price.toFixed(4)}/hr
+                            </span>
+                          )}
+                        </div>
+                      </SelectItem>
+                    );
+                  })}
                 </SelectContent>
               </Select>
+              {availableOS.length === 0 && instanceType && region && (
+                <p className="text-xs text-muted-foreground">
+                  No pricing available for this instance type in this region
+                </p>
+              )}
             </div>
           </Card>
 
@@ -356,24 +663,6 @@ export const PricingCalculator = () => {
           </Card>
         </div>
 
-        {/* AWS Global Infrastructure Globe */}
-        <div className="space-y-4 animate-fade-in">
-          <div className="text-center space-y-2">
-            <h2 className="text-3xl md:text-4xl font-bold">
-              AWS <span className="text-primary">Global Infrastructure</span>
-            </h2>
-            <p className="text-muted-foreground">
-              Visualizing worldwide AWS regions and data center connections
-            </p>
-          </div>
-          <AWSGlobe />
-          <div className="text-center text-sm text-muted-foreground">
-            <p className="flex items-center justify-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-primary animate-pulse" />
-              Interactive globe showing {regions.length} AWS regions
-            </p>
-          </div>
-        </div>
       </div>
     </div>
   );

@@ -2,6 +2,26 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Hide amCharts watermark globally */
+a[href*="amcharts"],
+a[href*="amcharts.com"],
+.amcharts-Logo,
+[class*="Logo" i],
+[id*="logo" i],
+div[style*="position: absolute"][style*="bottom"] a,
+div[style*="position:absolute"][style*="bottom"] a {
+  display: none !important;
+  visibility: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  position: absolute !important;
+  left: -9999px !important;
+  width: 0 !important;
+  height: 0 !important;
+  overflow: hidden !important;
+  z-index: -9999 !important;
+}
+
 /* Definition of the design system. All colors, gradients, fonts, etc should be defined here. 
 All colors MUST be HSL.
 */
